@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- The network is used only in Online mode (Settings > AI engine), to reach Groq Cloud. Offline mode never touches it. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -15,11 +16,16 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
+    <!-- The LiveKit SDK adds these for camera and screen sharing, which this app never uses. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
+
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
-    <application android:label="AI Call Assistant" android:allowBackup="false" android:theme="@style/AppTheme"
+    <application android:label="AI Call Assistant" android:allowBackup="false" android:usesCleartextTraffic="${usesCleartext}" android:theme="@style/AppTheme"
         android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
         <!-- Lets the language model use the GPU. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
@@ -56,6 +62,8 @@
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
         </service>
+
+        <service android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService" tools:node="remove" />
 
         <!-- Developer commands from adb only: DUMP is held by the adb shell, never by apps. -->
         <receiver android:name=".DevReceiver" android:exported="true" android:permission="android.permission.DUMP" />

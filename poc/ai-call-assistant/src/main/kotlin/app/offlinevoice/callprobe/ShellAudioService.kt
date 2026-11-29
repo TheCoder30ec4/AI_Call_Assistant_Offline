@@ -46,6 +46,9 @@ private const val USAGE_CALL_ASSISTANT = 17
 private const val CALL_REDIRECT_PSTN = 1
 private const val CALL_MODE_WAIT_MS = 3000L
 
+/** Most streamed audio (playStream) allowed to wait behind what is playing. */
+private const val STREAM_MAX_QUEUE_MS = 400
+
 /** Audio APIs check who is calling, so the helper must identify as the shell package it runs as. */
 private class ShellContext(base: Context) : ContextWrapper(base) {
     private val source = AttributionSource.Builder(SHELL_UID).setPackageName(SHELL_PACKAGE).build()
@@ -149,6 +152,11 @@ class ShellAudioService(appContext: Context) : IShellProbe.Stub() {
     override fun playSpeech(pcm16k: ByteArray) {
         enforceCaller()
         activeTap().play(pcm16k)
+    }
+
+    override fun playStream(pcm16k: ByteArray) {
+        enforceCaller()
+        activeTap().playStreamed(pcm16k)
     }
 
     override fun openCallerStream(): ParcelFileDescriptor {
@@ -258,6 +266,7 @@ private class CallTap(
 
     @Volatile private var callerStream: FileDescriptor? = null
     @Volatile private var callerDropped = 0L
+    @Volatile private var streamDropped = 0L
     private var callerPipeWrite: ParcelFileDescriptor? = null
 
     @Volatile private var peak = 0
@@ -486,6 +495,21 @@ private class CallTap(
         speechQueue.offer(if (rate == 8000) Audio.halveRate(pcm16k) else pcm16k)
     }
 
+    /**
+     * Queues live-stream audio, then drops the oldest waiting chunks beyond [STREAM_MAX_QUEUE_MS] so the
+     * delay stays bounded however fast the sender runs. Whole chunks are dropped, never part of one.
+     */
+    fun playStreamed(pcm16k: ByteArray) {
+        play(pcm16k)
+        var queued = speechQueue.sumOf { it.size }
+        val limit = rate * 2 * STREAM_MAX_QUEUE_MS / 1000
+        while (queued > limit) {
+            val oldest = speechQueue.poll() ?: break
+            queued -= oldest.size
+            streamDropped++
+        }
+    }
+
     fun openCallerStream(): ParcelFileDescriptor {
         check(running) { "call audio is not open" }
         val (read, write) = ParcelFileDescriptor.createPipe()
@@ -592,6 +616,7 @@ private class CallTap(
         put("peak", peak)
         put("speaking", isSpeaking)
         put("callerDropped", callerDropped)
+        put("streamDropped", streamDropped)
         put("maxDownGapMs", maxDownGapMs)
         put("maxUpGapMs", maxUpGapMs)
         put("failures", failures)

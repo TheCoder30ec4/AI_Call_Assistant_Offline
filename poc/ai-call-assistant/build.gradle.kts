@@ -21,12 +21,22 @@ val keystore = Properties().apply {
     if (file.exists()) file.inputStream().use(::load)
 }
 
-// The Groq key for Online mode comes from local.properties (never committed). Empty means offline-only.
-// Public release builds pass -PnoGroqKey so a key on the build machine never ends up in a shared APK.
-val groqKey = if (project.hasProperty("noGroqKey")) "" else Properties().apply {
+val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use(::load)
-}.getProperty("GROQ_API_KEY", "").trim()
+}
+
+// The Groq key for Online mode comes from local.properties (never committed). Empty means offline-only.
+// Public release builds pass -PnoGroqKey so a key on the build machine never ends up in a shared APK.
+val groqKey = if (project.hasProperty("noGroqKey")) "" else localProperties.getProperty("GROQ_API_KEY", "").trim()
+
+// The LiveKit voice server (server/CONTRACT.md section 7). Both blank means the bridge is never created and
+// calls behave exactly as in v1.1.0. Public release builds must leave both blank.
+val voiceTokenUrl = localProperties.getProperty("VOICE_SERVER_TOKEN_URL", "").trim()
+val voiceSecret = localProperties.getProperty("VOICE_SERVER_SECRET", "").trim()
+require(voiceTokenUrl.none { it == '"' || it == '\\' } && voiceSecret.none { it == '"' || it == '\\' }) {
+    "VOICE_SERVER_* in local.properties must not contain quotes or backslashes"
+}
 
 android {
     namespace = "app.offlinevoice.callprobe"
@@ -40,6 +50,11 @@ android {
         versionCode = 2
         versionName = "1.1.0"
         buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
+        buildConfigField("String", "VOICE_SERVER_TOKEN_URL", "\"$voiceTokenUrl\"")
+        buildConfigField("String", "VOICE_SERVER_SECRET", "\"$voiceSecret\"")
+        // Android blocks http:// and ws:// unless the manifest allows it. Only a build configured with an
+        // http:// server URL does, and the app itself still refuses cleartext to anything but Tailscale.
+        manifestPlaceholders["usesCleartext"] = voiceTokenUrl.startsWith("http://", ignoreCase = true).toString()
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -78,5 +93,9 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation(files("sherpa-onnx-2.0.1.aar"))
+    // Pinned to a release more than two weeks old. Only used when the voice server settings are filled in.
+    implementation("io.livekit:livekit-android:2.30.0")
     testImplementation("junit:junit:4.13.2")
+    // Android's own org.json is a stub in host unit tests.
+    testImplementation("org.json:json:20240303")
 }

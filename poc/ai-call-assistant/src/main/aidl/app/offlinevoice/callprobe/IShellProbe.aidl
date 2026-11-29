@@ -52,4 +52,10 @@ interface IShellProbe {
 
     /** Drops everything queued or playing to the caller at once (the caller interrupted). */
     void stopSpeaking() = 19;
+
+    /**
+     * Like playSpeech, for a live stream (the voice server). If more than about 400 ms is waiting, the
+     * oldest waiting audio is dropped, so delay cannot build up. playSpeech itself never drops audio.
+     */
+    void playStream(in byte[] pcm16k) = 20;
 }

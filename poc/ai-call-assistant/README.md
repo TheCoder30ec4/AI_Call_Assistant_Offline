@@ -23,6 +23,17 @@ What leaves the phone in Online mode: the caller's audio (for transcription) and
 
 If there is no network (or a request fails mid-call), the call falls back to the on-device models.
 
+## Voice server (optional, proof)
+
+Calls can be answered through a LiveKit agent on your own server, reached only over Tailscale (see `server/CONTRACT.md`). Add both to `local.properties` and rebuild:
+
+```
+VOICE_SERVER_TOKEN_URL=http://<tailscale-ip>:7890/token
+VOICE_SERVER_SECRET=<APP_SECRET from the server .env>
+```
+
+Both blank (the default) means the bridge is never created and calls behave exactly as in v1.1.0. `http://` and `ws://` are accepted only for Tailscale hosts (100.64.0.0/10 or `*.ts.net`); anything else needs `https://`. If the agent has not said it is ready when the call is answered, or the token request fails, that call uses the on-device AI. The server address and secret are embedded in the APK, so never share a build that has them set.
+
 ## Shizuku after a reboot
 
 The assistant works on any network (Wi-Fi, mobile data, or none in Offline mode). Wi-Fi is only needed to start Shizuku through Wireless debugging after a reboot. Without Wi-Fi, start it over USB: `adb shell sh /storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh`. Once started, it keeps working when Wi-Fi is off. If Shizuku stops while the assistant is on, the app posts an "AI answering paused" notification; until Shizuku is restarted, calls ring as normal.

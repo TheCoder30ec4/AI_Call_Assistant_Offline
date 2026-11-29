@@ -84,7 +84,9 @@ def prewarm(proc: JobProcess):
     proc.userdata["tts"] = SupertonicTTS()
 
 
-server = AgentServer(setup_fnc=prewarm)
+# Each warm process holds its own Silero, Whistle and Supertonic (~680 MB). The SDK default is one per
+# CPU core; one is enough for a single phone. Raise NUM_IDLE_PROCESSES for concurrent calls.
+server = AgentServer(setup_fnc=prewarm, num_idle_processes=int(os.getenv("NUM_IDLE_PROCESSES", "1")))
 
 
 def opening(owner: str, contact: str | None) -> str:
