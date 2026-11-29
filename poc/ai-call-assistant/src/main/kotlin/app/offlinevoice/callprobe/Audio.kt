@@ -1,5 +1,8 @@
 package app.offlinevoice.callprobe
 
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -62,6 +65,92 @@ object Audio {
         }
     }
 
+    /**
+     * Mono PCM16 samples (as floats) and sample rate from a WAV. Walks the RIFF chunks; a `data` size of
+     * 0, 0xFFFFFFFF or past the end (streamed WAV) reads to the end. Stereo keeps the left channel.
+     */
+    // ponytail: PCM16 only, no format-tag check. Add 8/24/32-bit or float if a source ever sends them.
+    fun decodeWav(wav: ByteArray): Pair<FloatArray, Int> {
+        require(wav.size >= 12 && String(wav, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(wav, 8, 4, Charsets.US_ASCII) == "WAVE") { "not a RIFF/WAVE file" }
+        val buf = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        var rate = 0
+        var channels = 1
+        var pos = 12
+        while (pos + 8 <= wav.size) {
+            val id = String(wav, pos, 4, Charsets.US_ASCII)
+            val size = buf.getInt(pos + 4).toLong() and 0xffffffffL
+            val body = pos + 8
+            if (id == "fmt " && body + 16 <= wav.size) {
+                channels = buf.getShort(body + 2).toInt().coerceAtLeast(1)
+                rate = buf.getInt(body + 4)
+            } else if (id == "data") {
+                require(rate > 0) { "WAV data before fmt chunk" }
+                val end = if (size == 0L || body + size > wav.size) wav.size else (body + size).toInt()
+                val frames = (end - body) / (2 * channels)
+                return FloatArray(frames) { buf.getShort(body + it * 2 * channels) / 32768f } to rate
+            }
+            pos = (body + size + (size and 1)).coerceAtMost(wav.size.toLong()).toInt()
+        }
+        throw IllegalArgumentException("WAV has no data chunk")
+    }
+
+    /**
+     * Incremental [decodeWav]: reads the RIFF header from [input], skips chunks up to `data`, then calls
+     * [onBlock] with mono floats (left channel if stereo) and the sample rate as bytes arrive. A `data`
+     * size of 0 or 0xFFFFFFFF (streamed WAV) reads to end of stream. Throws IllegalArgumentException on a
+     * bad header and IOException on a truncated one.
+     */
+    // ponytail: PCM16 only, like decodeWav. Processes whatever each read() returns, no waiting to fill a block.
+    fun streamWav(input: InputStream, onBlock: (FloatArray, Int) -> Unit) {
+        fun fill(n: Int): ByteArray {
+            val b = ByteArray(n)
+            var got = 0
+            while (got < n) {
+                val r = input.read(b, got, n - got)
+                if (r < 0) throw EOFException("WAV ended inside its header")
+                got += r
+            }
+            return b
+        }
+        fun le(b: ByteArray, o: Int, n: Int): Long { var v = 0L; for (i in n - 1 downTo 0) v = (v shl 8) or (b[o + i].toLong() and 0xff); return v }
+        val riff = fill(12)
+        require(String(riff, 0, 4, Charsets.US_ASCII) == "RIFF" && String(riff, 8, 4, Charsets.US_ASCII) == "WAVE") { "not a RIFF/WAVE stream" }
+        var rate = 0
+        var channels = 1
+        while (true) {
+            val h = fill(8)
+            val id = String(h, 0, 4, Charsets.US_ASCII)
+            val size = le(h, 4, 4)
+            if (id != "data") {
+                var left = size + (size and 1) // chunks are word-aligned
+                val body = if (id == "fmt " && size >= 16) fill(16).also { left -= 16 } else null
+                if (body != null) { channels = le(body, 2, 2).toInt().coerceAtLeast(1); rate = le(body, 4, 4).toInt() }
+                while (left > 0) left -= fill(minOf(left, 4096L).toInt()).size
+                continue
+            }
+            require(rate > 0) { "WAV data before fmt chunk" }
+            val frameBytes = 2 * channels
+            var remaining = if (size == 0L || size == 0xffffffffL) Long.MAX_VALUE else size
+            val buf = ByteArray(4096 / frameBytes * frameBytes + frameBytes)
+            var held = 0
+            while (remaining > 0) {
+                val r = input.read(buf, held, minOf(buf.size - held.toLong(), remaining).toInt())
+                if (r < 0) break
+                remaining -= r
+                held += r
+                val frames = held / frameBytes
+                if (frames > 0) {
+                    val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+                    onBlock(FloatArray(frames) { bb.getShort(it * frameBytes) / 32768f }, rate)
+                    held -= frames * frameBytes
+                    System.arraycopy(buf, frames * frameBytes, buf, 0, held)
+                }
+            }
+            return
+        }
+    }
+
     /** Linear resample of float samples from [fromRate] to [toRate]. Fine for speech. */
     // ponytail: linear interpolation, no anti-alias. Good enough since the call band-limits anyway.
     fun resample(samples: FloatArray, fromRate: Int, toRate: Int): FloatArray {
@@ -113,5 +202,54 @@ object Audio {
             }
         }
         return out
+    }
+}
+
+/**
+ * Streaming [Audio.resample]: feed input chunks to [push], then [flush] once; the concatenated output
+ * matches a one-shot resample of the whole signal, with no clicks at chunk boundaries.
+ */
+// ponytail: linear interpolation like Audio.resample. Keeps unconsumed input as a tail, so push() holds back
+// the last sample until the next chunk (or flush) supplies its right-hand neighbour.
+class StreamResampler(private val fromRate: Int, private val toRate: Int) {
+    private val step = fromRate.toDouble() / toRate
+    private var tail = FloatArray(0) // input from absolute index [base]
+    private var base = 0L
+    private var emitted = 0L
+    private var total = 0L
+
+    fun push(input: FloatArray): FloatArray {
+        if (fromRate == toRate) return input
+        total += input.size
+        val buf = tail + input
+        val out = FloatArray((buf.size / step).toInt() + 2)
+        var n = 0
+        while (true) {
+            val pos = emitted * step - base
+            val i = pos.toInt()
+            if (i + 1 >= buf.size) break
+            out[n++] = buf[i] + (buf[i + 1] - buf[i]) * (pos - i).toFloat()
+            emitted++
+        }
+        val drop = (emitted * step - base).toInt().coerceIn(0, buf.size)
+        tail = buf.copyOfRange(drop, buf.size)
+        base += drop
+        return out.copyOf(n)
+    }
+
+    /** The samples [push] held back at the end of the signal. Call once, after the last push. */
+    fun flush(): FloatArray {
+        if (fromRate == toRate || total == 0L) return FloatArray(0)
+        val out = FloatArray((total * toRate / fromRate - emitted).toInt().coerceAtLeast(0))
+        var n = 0
+        while (n < out.size) {
+            val pos = emitted * step - base
+            val i = pos.toInt()
+            if (i >= tail.size) break
+            val b = if (i + 1 < tail.size) tail[i + 1] else tail[i]
+            out[n++] = tail[i] + (b - tail[i]) * (pos - i).toFloat()
+            emitted++
+        }
+        return out.copyOf(n)
     }
 }

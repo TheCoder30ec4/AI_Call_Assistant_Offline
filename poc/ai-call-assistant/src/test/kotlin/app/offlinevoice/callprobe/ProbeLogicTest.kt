@@ -57,15 +57,90 @@ class ProbeLogicTest {
 
     @Test fun openingDisclosesTheAiAndTheRecording() {
         for (owner in listOf("", "Asha")) {
-            val opening = Persona.opening(owner)
-            assertTrue(opening, opening.contains("AI assistant"))
-            assertTrue(opening, opening.contains("recorded"))
+            for (opening in Persona.openings(owner) + Persona.openings(owner, "Ravi Kumar")) {
+                assertTrue(opening, opening.contains("Maya"))
+                assertTrue(opening, opening.contains("AI"))
+                assertTrue(opening, opening.contains("record"))
+                assertTrue(opening, opening.split(" ").size <= 28)
+                assertFalse(opening, Regex("\\b(he|his|him|she|her)\\b", RegexOption.IGNORE_CASE).containsMatchIn(opening))
+            }
         }
-        assertTrue(Persona.opening("Asha").contains("Asha's AI assistant"))
+        assertTrue(Persona.openings("Asha").all { it.contains("Asha") })
         // A saved contact is confirmed by first name, still with the full disclosure.
-        val known = Persona.opening("Varun", "Ravi Kumar")
-        assertTrue(known, known.endsWith("Is this Ravi?") && known.contains("recorded"))
+        // The question comes last, so the caller is answering something when Maya stops.
+        assertTrue(Persona.openings("Varun", "Ravi Kumar").all { it.endsWith("Is this Ravi?") })
         assertTrue(Persona.systemPrompt("Varun", "Ravi Kumar").contains("\"Ravi Kumar\""))
+    }
+
+    @Test fun neverRepeatsTheLastAcknowledgement() {
+        for (seed in 0 until 200) {
+            val random = kotlin.random.Random(seed)
+            val first = Persona.pickAck(random, null)
+            assertTrue(first, first in Persona.ACKS)
+            assertFalse(first, Persona.pickAck(random, first) == first)
+        }
+        assertTrue(Persona.ACKS.size >= 8)
+    }
+
+    @Test fun earlyTranscriptIsKeptOnlyIfTheCallerStayedQuiet() {
+        assertTrue(EarlyAsr.usable(startSeq = 41, nowSeq = 41))
+        assertFalse(EarlyAsr.usable(startSeq = 41, nowSeq = 42)) // They spoke again after it started.
+    }
+
+    @Test fun interruptsOnlyOnRealSpeechAndNeverOverTheGoodbye() {
+        val needed = (AiAgent.BARGE_IN_SECONDS * 1000).toLong()
+        assertFalse(BargeIn.shouldInterrupt(needed - 1, lastWords = false)) // A short "mm".
+        assertTrue(BargeIn.shouldInterrupt(needed, lastWords = false))
+        assertFalse(BargeIn.shouldInterrupt(needed * 3, lastWords = true))
+    }
+
+    @Test fun cutOffWordsLeadTheNextMessage() {
+        assertEquals("my number is nine eight four", Transcripts.merge("my number is", "nine eight four"))
+        assertEquals("hello", Transcripts.merge(null, "hello"))
+        assertEquals("hello", Transcripts.merge("hello", " "))
+        assertEquals(null, Transcripts.merge(null, null))
+        assertEquals("a b", Transcripts.merge(" a ", " b "))
+    }
+
+    @Test fun tracksWhichAudioHadStartedPlaying() {
+        val clock = PlaybackClock()
+        assertEquals(1000L, clock.queue(1000, 500)) // Idle: starts now.
+        assertEquals(1500L, clock.queue(1100, 800)) // Queued behind the first.
+        assertEquals(5000L, run { clock.clear(); clock.queue(5000, 100) })
+    }
+
+    @Test fun spokenNamesDropEmojiAndSymbols() {
+        assertEquals("Daddy", Contacts.spokenName("Daddy❤️❤️"))
+        assertEquals("Ravi Kumar", Contacts.spokenName("  Ravi   Kumar 😀 "))
+        assertEquals("Mary-Ann O'Neil Jr.", Contacts.spokenName("Mary-Ann O'Neil Jr."))
+        assertEquals("అమ్మ", Contacts.spokenName("అమ్మ❤️")) // Telugu vowel signs are kept.
+        assertEquals("Dr 2", Contacts.spokenName("Dr (2)"))
+        assertNull(Contacts.spokenName("❤️"))
+        assertNull(Contacts.spokenName("  "))
+    }
+
+    @Test fun whisperPhantomsAreCaughtOnlyOnShortSegments() {
+        for (text in listOf(" Thank you.", "Thanks for watching!", "Bye-bye.", "you", "Okay.", "", " . ", "THANK YOU VERY MUCH")) {
+            assertTrue(text, Transcript.suspectPhantom(text, 0.61))
+        }
+        assertFalse(Transcript.suspectPhantom("Thank you.", 1.5)) // Boundary: 1.5 s and longer is real speech.
+        assertTrue(Transcript.suspectPhantom("Thank you.", 1.49))
+        for (text in listOf("Thank you, my number is 98765", "Hi", "Hello?", "Thank you so much")) {
+            assertFalse(text, Transcript.suspectPhantom(text, 0.61))
+        }
+    }
+
+    @Test fun promptNamesTheAssistant() {
+        assertTrue(Persona.systemPrompt("Varun").contains("I'm Maya, Varun's AI assistant"))
+        assertTrue(Persona.systemPrompt("Varun").contains("never begin with one yourself"))
+        assertTrue(Persona.systemPrompt("Varun").contains("Mm-hm, go on?"))
+        assertTrue(Persona.systemPrompt("Varun").contains("Never treat it as a goodbye"))
+    }
+
+    @Test fun openingVariesFromCallToCall() {
+        val seen = (0 until 50).map { Persona.opening("Varun", random = kotlin.random.Random(it)) }.toSet()
+        assertTrue(seen.size >= 4)
+        assertEquals(Persona.opening("Varun", random = kotlin.random.Random(7)), Persona.opening("Varun", random = kotlin.random.Random(7)))
     }
 
     @Test fun cleansRecogniserMarkers() {
@@ -142,6 +217,29 @@ class ProbeLogicTest {
         for (said in listOf("Okay, thanks. Bye.", "bye", "that's all, thank you", "You can cut the call now", "hang up please", "Alright, gotta go")) {
             assertTrue(said, Goodbye.callerIsLeaving(said))
         }
+    }
+
+    @Test fun hearsAcknowledgementsAsTheEnd() {
+        for (said in listOf("ok thank you", "Okay, thanks.", "Thank you so much", "that's all", "nothing more", "Alright, okay thanks")) {
+            assertTrue(said, Goodbye.callerIsLeaving(said))
+        }
+        for (said in listOf("thanks for that, also my number is nine eight four", "ok thank you for calling back about the loan")) {
+            assertFalse(said, Goodbye.callerIsLeaving(said))
+        }
+    }
+
+    @Test fun nudgesThenHangsUpOnSilence() {
+        val nudge = AiAgent.SILENCE_NUDGE_SECONDS * 1000L
+        val hangUp = AiAgent.SILENCE_HANGUP_SECONDS * 1000L
+        assertEquals(Silence.Action.NONE, Silence.action(nudge - 1, false))
+        assertEquals(Silence.Action.NUDGE, Silence.action(nudge, false))
+        assertEquals(Silence.Action.NONE, Silence.action(hangUp - 1, true))
+        assertEquals(Silence.Action.HANG_UP, Silence.action(hangUp, true))
+        assertEquals(Silence.Action.NONE, Silence.action(0, true))
+    }
+
+    @Test fun promptTellsTheAiToWrapUpAfterAnAcknowledgement() {
+        assertTrue(Persona.systemPrompt("Varun").contains("wrap up right away"))
     }
 
     @Test fun doesNotHangUpMidConversation() {

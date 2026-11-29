@@ -21,6 +21,13 @@ val keystore = Properties().apply {
     if (file.exists()) file.inputStream().use(::load)
 }
 
+// The Groq key for Online mode comes from local.properties (never committed). Empty means offline-only.
+// Public release builds pass -PnoGroqKey so a key on the build machine never ends up in a shared APK.
+val groqKey = if (project.hasProperty("noGroqKey")) "" else Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use(::load)
+}.getProperty("GROQ_API_KEY", "").trim()
+
 android {
     namespace = "app.offlinevoice.callprobe"
     compileSdk = 36
@@ -30,8 +37,9 @@ android {
         applicationId = "app.offlinevoice.callprobe"
         minSdk = 34
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
         ndk {
             abiFilters += "arm64-v8a"
         }

@@ -49,4 +49,7 @@ interface IShellProbe {
 
     /** Deletes the waiting copies once the app has imported them. */
     void clearModelImport() = 18;
+
+    /** Drops everything queued or playing to the caller at once (the caller interrupted). */
+    void stopSpeaking() = 19;
 }

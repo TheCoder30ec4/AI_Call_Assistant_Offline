@@ -41,17 +41,19 @@ class SettingsActivity : Activity() {
         val languages = if (packs.isEmpty()) "Checking language packs…"
             else GoogleAsr.LANGUAGES.joinToString("\n") { "${names[it]}: ${packs[it] ?: "unknown"}" }
         val contacts = if (Contacts.allowed(this)) "Contacts connected for caller names" else "Contacts not allowed"
-        return "Google on-device recognizer\n$languages\n$contacts"
+        val engine = if (Probe.onlineMode) "Groq Whisper (online), Google on-device as fallback" else "Google on-device recognizer"
+        return "$engine\n$languages\n$contacts"
     }
 
     private fun build() {
         container.removeAllViews()
         val c = container
+        val online = Probe.onlineMode
 
         c.addView(text("Settings", 24f, Ui.INK, weight = 600))
         c.addView(text("Preferences & privacy", 14f, Ui.MUTED).marginTop(this, 2))
 
-        c.addView(onDeviceBanner().marginTop(this, 16))
+        c.addView(onDeviceBanner(online).marginTop(this, 16))
 
         // --- Assistant identity & voice ---
         c.addView(sectionTitle("Assistant identity & voice").marginTop(this, 24))
@@ -71,11 +73,26 @@ class SettingsActivity : Activity() {
             toast("Saved. It applies from the next call.")
         }.fillWidth().marginTop(this, 10))
         identity.addView(divider())
-        identity.addView(settingRow("AI voice", "Natural female · on-device neural voice", chevron()).marginTop(this, 12))
+        identity.addView(text("AI engine", 12f, Ui.MUTED, weight = 600).marginTop(this, 12))
+        identity.addView(
+            segmented(listOf("Offline (Gemma 4)", "Online (Groq)"), selected = if (Probe.onlineMode) 1 else 0) { index ->
+                if (index == 1 && !Probe.hasGroqKey) {
+                    toast("No Groq API key in this build")
+                } else if ((index == 1) != Probe.online) {
+                    Probe.online = index == 1
+                    build()
+                }
+            }.fillWidth().marginTop(this, 8),
+        )
+        identity.addView(text("Applies from the next call. Falls back to offline if there's no network.", 12f, Ui.MUTED).marginTop(this, 6))
+        identity.addView(divider())
+        identity.addView(
+            settingRow("AI voice", Probe.voiceName, chevron()).marginTop(this, 12),
+        )
         identity.addView(divider())
         identity.addView(settingRow("Speech recognition", speechSummary(), null).marginTop(this, 12))
         identity.addView(divider())
-        identity.addView(settingRow("AI & recording disclosure", "Always tells callers an AI is answering and recording.", lockedOnChip()).marginTop(this, 12))
+        identity.addView(settingRow("AI & recording disclosure", "${Persona.ASSISTANT_NAME} always tells callers she's an AI and the call is recorded.", lockedOnChip()).marginTop(this, 12))
         c.addView(identity.fillWidth().marginTop(this, 8))
 
         // --- Call answering conditions ---
@@ -105,11 +122,16 @@ class SettingsActivity : Activity() {
         // --- Privacy & data ---
         c.addView(sectionTitle("Privacy & data storage").marginTop(this, 24))
         val privacy = card()
-        privacy.addView(text("🔒  Local storage only", 15f, Ui.INK, weight = 600))
+        privacy.addView(text(if (online) "🔒  Recordings stay on this phone" else "🔒  Local storage only", 15f, Ui.INK, weight = 600))
         privacy.addView(
             text(
-                "All recordings and transcripts stay in this app's private storage on your phone. " +
-                    "Nothing is ever sent to a server or the cloud.",
+                if (online) {
+                    "Caller audio and text are sent to Groq for transcription, replies and voice. " +
+                        "Recordings and summaries stay on this phone."
+                } else {
+                    "All recordings and transcripts stay in this app's private storage on your phone. " +
+                        "Nothing is ever sent to a server or the cloud."
+                },
                 13f, Ui.MUTED,
             ).marginTop(this, 6),
         )
@@ -130,9 +152,14 @@ class SettingsActivity : Activity() {
         c.addView(privacy.fillWidth().marginTop(this, 8))
     }
 
-    private fun onDeviceBanner(): View = card(Ui.CARD_SOFT).apply {
-        addView(text("🛡  100% on-device · zero cloud", 13f, Ui.INK, weight = 600))
-        addView(text("Voice synthesis and transcription run inside your phone's hardware.", 12f, Ui.MUTED).marginTop(this@SettingsActivity, 4))
+    private fun onDeviceBanner(online: Boolean): View = card(Ui.CARD_SOFT).apply {
+        if (online) {
+            addView(text("☁  Online · Groq cloud AI", 13f, Ui.INK, weight = 600))
+            addView(text("Caller audio and text are sent to Groq for transcription, replies and voice. Recordings and summaries stay on this phone.", 12f, Ui.MUTED).marginTop(this@SettingsActivity, 4))
+        } else {
+            addView(text("🛡  100% on-device · zero cloud", 13f, Ui.INK, weight = 600))
+            addView(text("Voice synthesis and transcription run inside your phone's hardware.", 12f, Ui.MUTED).marginTop(this@SettingsActivity, 4))
+        }
     }.fillWidth()
 
     private fun sectionTitle(title: String) = eyebrow(title)

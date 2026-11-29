@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -18,6 +20,7 @@ import java.util.concurrent.Executors
 object Probe {
     private const val TAG = "CallProbe"
     private const val PERMISSION_REQUEST = 4101
+    private const val PAUSED_ID = 4102
 
     private lateinit var app: Context
     private var started = false
@@ -58,6 +61,7 @@ object Probe {
             }
             val connected = service!!
             shell = connected
+            clearPausedNotice()
             shizukuDetail = "Helper connected, uid $uid"
             log("helper connected uid=$uid")
             // Call access (appop + companion override) resets on reboot, so re-apply it on every
@@ -77,6 +81,7 @@ object Probe {
             shizukuDetail = "Helper disconnected"
             log("helper disconnected")
             onShellLost?.invoke()
+            noticePaused()
             main.post { connect() }
         }
     }
@@ -85,11 +90,22 @@ object Probe {
         if (started) return
         started = true
         app = context.applicationContext
+        // ponytail: one-time cleanup of the removed on-device voice model (~1.1 GB). Delete this after the next release.
+        Thread({
+            val lfm = File(modelDir(), "lfm")
+            if (lfm.exists()) {
+                val bytes = lfm.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                if (lfm.deleteRecursively()) log("removed old voice model, freed ${bytes / (1024 * 1024)} MB")
+            }
+        }, "lfm-cleanup").start()
         Shizuku.addBinderReceivedListenerSticky { connect() }
         Shizuku.addBinderDeadListener {
+            // The helper is its own process; if it still answers, calls keep working without Shizuku's server.
+            if (shell?.asBinder()?.pingBinder() == true) return@addBinderDeadListener
             shell = null
             shizukuDetail = "Shizuku stopped"
             onShellLost?.invoke()
+            noticePaused()
         }
         Shizuku.addRequestPermissionResultListener { code, result ->
             if (code == PERMISSION_REQUEST) {
@@ -156,6 +172,30 @@ object Probe {
         get() = prefs().getInt("ringDelaySeconds", 15)
         set(value) = prefs().edit().putInt("ringDelaySeconds", value).apply()
 
+    /** Online mode: Groq Cloud for transcription, replies and voice. Off (fully on-device) by default. */
+    var online: Boolean
+        get() = prefs().getBoolean("online", false)
+        set(value) = prefs().edit().putBoolean("online", value).apply()
+
+    val hasGroqKey: Boolean get() = BuildConfig.GROQ_API_KEY.isNotBlank()
+
+    /** True when the chosen mode is online and this build can do it, for labels. A call may still fall back. */
+    val onlineMode: Boolean get() = online && hasGroqKey
+
+    /** One client for the process; null when this build has no API key. */
+    val groq: Groq? by lazy { BuildConfig.GROQ_API_KEY.takeIf(String::isNotBlank)?.let(::Groq) }
+
+    /** Why the next call must stay on-device ("off", "no key", "no network"), or null when it can use Groq. */
+    fun onlineBlocker(): String? {
+        if (!online) return "off"
+        if (!hasGroqKey) return "no key"
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val usable = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return if (usable) null else "no network"
+    }
+
     val ringDelayMs: Long get() = ringDelaySeconds * 1000L
 
     /** Kept for callers that referenced the old constant; now reflects the chosen delay. */
@@ -212,6 +252,10 @@ object Probe {
     /** Where the AI models live: the app's private storage. */
     private fun modelDir() = File(app.filesDir, "models")
 
+    /** What the "AI voice" row shows. */
+    val voiceName: String
+        get() = if (onlineMode) "Hannah · Groq Orpheus (online)" else "Natural female · on-device neural voice"
+
     fun modelsInstalled() = AiAgent.REQUIRED_FILES.all { File(modelDir(), it).exists() }
 
     /**
@@ -253,7 +297,7 @@ object Probe {
         aiDetail = "Loading AI models"
         Thread({
             val result = runCatching {
-                AiAgent(modelDir(), app.cacheDir, ownerName, google).also { it.load() }
+                AiAgent(modelDir(), app.cacheDir, ownerName, google, groq).also { it.load() }
             }
             val waiting = synchronized(aiWaiting) {
                 aiLoading = false
@@ -311,6 +355,33 @@ object Probe {
             .build()
         // A fixed per-call id (truncated timestamp) so each call gets its own notification.
         runCatching { manager.notify((call.startedAt % 100000).toInt() + 100, notification) }
+    }
+
+    /** Tells the user calls will ring normally until Shizuku is started again. Only when answering is on. */
+    private fun noticePaused() {
+        if (!enabled) return
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        manager.createNotificationChannel(
+            android.app.NotificationChannel("paused", "Answering paused", android.app.NotificationManager.IMPORTANCE_LOW),
+        )
+        val target = app.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            ?: android.content.Intent(app, MainActivity::class.java)
+        val open = android.app.PendingIntent.getActivity(
+            app, PAUSED_ID, target.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = android.app.Notification.Builder(app, "paused")
+            .setContentTitle("AI answering paused")
+            .setContentText("Shizuku stopped. Open Shizuku and start it (Wi-Fi or USB) to resume.")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { manager.notify(PAUSED_ID, notification) }
+    }
+
+    private fun clearPausedNotice() {
+        runCatching { app.getSystemService(android.app.NotificationManager::class.java).cancel(PAUSED_ID) }
     }
 
     /** Spoken only if the AI isn't loaded when a call is answered, so the caller still hears the disclosure. */

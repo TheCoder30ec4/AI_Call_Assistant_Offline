@@ -49,6 +49,9 @@ class CallReceptionService : InCallService() {
         answerRunnable[call] = runnable
         main.postDelayed(runnable, Probe.ringDelayMs)
         Probe.log("ringing; AI will pick up in ${Probe.ringDelaySeconds}s if unanswered")
+        // Write and voice the opening line now, while it rings, so it plays the instant the AI picks up.
+        val number = call.details.handle?.schemeSpecificPart
+        Probe.worker.execute { Probe.agent?.prepareOpening(number?.let(Probe::contactName)) }
     }
 
     private fun answerIfStillRinging(call: Call) {

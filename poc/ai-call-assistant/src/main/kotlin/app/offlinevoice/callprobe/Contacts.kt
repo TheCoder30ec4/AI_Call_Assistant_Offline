@@ -8,6 +8,25 @@ import android.provider.ContactsContract
 
 /** Reads your contacts, only on this phone, to know who's calling and to help spell names right. */
 object Contacts {
+    /**
+     * How a saved name should be said and shown to the model: letters (any script), digits, spaces,
+     * apostrophes, periods and hyphens only. "Daddy❤️❤️" becomes "Daddy"; a name with no letters becomes null.
+     */
+    fun spokenName(raw: String): String? {
+        val out = StringBuilder()
+        var previousWasLetter = false
+        for (c in raw) {
+            val type = Character.getType(c)
+            val mark = type == Character.NON_SPACING_MARK.toInt() || type == Character.COMBINING_SPACING_MARK.toInt()
+            // Vowel signs in Indic scripts are marks, kept only when they follow a letter (not after an emoji).
+            val keep = c.isLetter() || c.isDigit() || c == ' ' || c == '\'' || c == '.' || c == '-' ||
+                (mark && previousWasLetter && c != '\uFE0F' && c != '\uFE0E')
+            if (keep) out.append(c)
+            previousWasLetter = c.isLetter() || (mark && previousWasLetter)
+        }
+        return out.toString().replace(Regex("\\s+"), " ").trim().takeIf { it.any(Char::isLetter) }
+    }
+
     fun allowed(context: Context) =
         context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
@@ -39,8 +58,7 @@ object Contacts {
                 "${ContactsContract.Contacts.TIMES_CONTACTED} DESC",
             )?.use { cursor ->
                 while (cursor.moveToNext() && names.size < limit) {
-                    val name = cursor.getString(0)?.trim().orEmpty()
-                    if (name.none(Char::isLetter)) continue
+                    val name = cursor.getString(0)?.let(::spokenName) ?: continue
                     names += name
                     name.split(" ").firstOrNull()?.takeIf { it.length > 1 && it != name }?.let { names += it }
                 }

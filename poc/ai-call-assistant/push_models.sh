@@ -10,7 +10,13 @@ PACKAGE=app.offlinevoice.callprobe
 DEST=/data/local/tmp/ai-call-assistant/models
 
 "$ADB" shell pm path "$PACKAGE" >/dev/null || { echo "Install the app first."; exit 1; }
-"$ADB" shell mkdir -p "$DEST"
-"$ADB" push "$1/." "$DEST/"
+STAGING="$DEST.staging"
+
+# Push into a staging folder the app doesn't look at, so it can never import a half-written file.
+"$ADB" shell "rm -rf $STAGING && mkdir -p $STAGING"
+"$ADB" push "$1/." "$STAGING/"
+# Then move everything into place (each rename is instant). Folders that already exist get the
+# staged files moved into them.
+"$ADB" shell "mkdir -p $DEST && cd $STAGING && for e in *; do [ -e \"\$e\" ] || continue; if [ -d \"\$e\" ] && [ -d $DEST/\$e ]; then mv -f \$e/* $DEST/\$e/; else mv -f \$e $DEST/; fi; done; cd / && rm -rf $STAGING"
 "$ADB" shell du -sh "$DEST"
 echo "Now open AI Call Assistant (with Shizuku running). It imports the models in a minute or two."

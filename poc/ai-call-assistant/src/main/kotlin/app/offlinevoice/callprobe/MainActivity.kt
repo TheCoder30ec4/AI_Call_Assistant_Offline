@@ -28,6 +28,7 @@ import app.offlinevoice.callprobe.Ui.marginTop
 import app.offlinevoice.callprobe.Ui.primaryButton
 import app.offlinevoice.callprobe.Ui.rounded
 import app.offlinevoice.callprobe.Ui.rowView
+import app.offlinevoice.callprobe.Ui.segmented
 import app.offlinevoice.callprobe.Ui.statusRow
 import app.offlinevoice.callprobe.Ui.text
 import app.offlinevoice.callprobe.Ui.weight
@@ -39,6 +40,9 @@ class MainActivity : Activity() {
     private lateinit var toggle: Switch
     private lateinit var heroCard: LinearLayout
     private lateinit var heroLine: TextView
+    private lateinit var engineRow: LinearLayout
+    private lateinit var badgeText: TextView
+    private var engineShown: Boolean? = null
     private lateinit var diagnostics: LinearLayout
     private lateinit var owner: EditText
     private lateinit var callsList: LinearLayout
@@ -80,6 +84,8 @@ class MainActivity : Activity() {
         heroLine = text("", 13f, Ui.MUTED).marginTop(this, 8)
         heroCard.addView(toggle)
         heroCard.addView(heroLine)
+        engineRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        heroCard.addView(engineRow.fillWidth().marginTop(this, 12))
         content.addView(heroCard.fillWidth().marginTop(this, 16))
 
         content.addView(diagnosticsCard().marginTop(this, 12))
@@ -129,7 +135,8 @@ class MainActivity : Activity() {
 
     private fun badge(): View {
         val pill = TextView(this).apply {
-            text = "✓  100% On-Device · No Cloud"
+            badgeText = this
+            text = if (Probe.onlineMode) "☁  Online · Groq cloud AI" else "✓  100% On-Device · No Cloud"
             textSize = 12f
             setTextColor(Ui.INK)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
@@ -180,6 +187,24 @@ class MainActivity : Activity() {
         return card.fillWidth()
     }
 
+    /** The AI engine picker, rebuilt to match the saved choice. Same rules as the Settings tab. */
+    private fun showEngine() {
+        engineShown = Probe.onlineMode
+        engineRow.removeAllViews()
+        engineRow.addView(text("AI engine", 13f, Ui.MUTED, weight = 600))
+        engineRow.addView(
+            segmented(listOf("Offline (Gemma 4)", "Online (Groq)"), selected = if (Probe.onlineMode) 1 else 0) { index ->
+                if (index == 1 && !Probe.hasGroqKey) {
+                    toast("No Groq API key in this build")
+                } else if ((index == 1) != Probe.online) {
+                    Probe.online = index == 1
+                    render()
+                }
+            }.fillWidth().marginTop(this, 8),
+        )
+        engineRow.addView(text("Applies from the next call. Falls back to offline if there's no network.", 12f, Ui.MUTED).marginTop(this, 6))
+    }
+
     private fun setEnabled(on: Boolean) {
         Probe.enabled = on
         Probe.ownerName = owner.text.toString().trim()
@@ -205,6 +230,9 @@ class MainActivity : Activity() {
             "When off, calls ring as normal with no pickup."
         }
 
+        badgeText.text = if (Probe.onlineMode) "☁  Online · Groq cloud AI" else "✓  100% On-Device · No Cloud"
+        if (engineShown != Probe.onlineMode) showEngine()
+
         val helperOk = Probe.shizukuDetail.startsWith("Helper connected")
         val aiReady = Probe.aiDetail == "AI ready"
         diagnostics.removeAllViews()
@@ -212,7 +240,7 @@ class MainActivity : Activity() {
             statusRow(
                 if (aiReady) Ui.GREEN else Ui.AMBER,
                 if (aiReady) "Assistant ready" else "Assistant loading",
-                "Gemma 4 · on-device, 4-bit",
+                if (Probe.onlineMode) "Online · Groq GPT-OSS 20B" else "Gemma 4 · on-device, 4-bit",
             ),
         )
         diagnostics.addView(

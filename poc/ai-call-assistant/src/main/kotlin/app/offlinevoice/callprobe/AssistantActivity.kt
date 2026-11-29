@@ -66,7 +66,7 @@ class AssistantActivity : Activity() {
                     logoView(44),
                     column(
                         text("Assistant", 22f, Ui.INK, weight = 600),
-                        text("Your on-device call receptionist", 13f, Ui.MUTED).marginTop(this@AssistantActivity, 1),
+                        text(if (Probe.onlineMode) "Your online call receptionist" else "Your on-device call receptionist", 13f, Ui.MUTED).marginTop(this@AssistantActivity, 1),
                     ).apply { layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12) } },
                 )
             },
@@ -161,7 +161,7 @@ class AssistantActivity : Activity() {
         val helperOk = Probe.shizukuDetail.startsWith("Helper connected")
         val aiReady = Probe.aiDetail == "AI ready"
         diagnostics.removeAllViews()
-        diagnostics.addView(statusRow(if (aiReady) Ui.GREEN else Ui.AMBER, if (aiReady) "Assistant ready" else "Assistant loading", "Gemma 4 · on-device"))
+        diagnostics.addView(statusRow(if (aiReady) Ui.GREEN else Ui.AMBER, if (aiReady) "Assistant ready" else "Assistant loading", if (Probe.onlineMode) "Online · Groq GPT-OSS 20B" else "Gemma 4 · on-device"))
         diagnostics.addView(statusRow(if (helperOk) Ui.GREEN else Ui.RED, if (helperOk) "Call access connected" else "Call access not connected", if (helperOk) "Telecom companion bridge" else Probe.shizukuDetail).marginTop(this, 10))
     }
 

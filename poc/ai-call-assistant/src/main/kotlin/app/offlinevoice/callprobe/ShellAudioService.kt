@@ -156,6 +156,11 @@ class ShellAudioService(appContext: Context) : IShellProbe.Stub() {
         return activeTap().openCallerStream()
     }
 
+    override fun stopSpeaking() {
+        enforceCaller()
+        activeTap().stopSpeaking()
+    }
+
     override fun isSpeaking(): Boolean {
         enforceCaller()
         return activeTap().isSpeaking
@@ -248,6 +253,7 @@ private class CallTap(
     private val speechQueue = ConcurrentLinkedQueue<ByteArray>()
     @Volatile private var speech: ByteArray? = null
     private var speechPosition = 0
+    @Volatile private var flushRequested = false
     val isSpeaking: Boolean get() = speech != null || speechQueue.isNotEmpty()
 
     @Volatile private var callerStream: FileDescriptor? = null
@@ -448,6 +454,11 @@ private class CallTap(
     /** Fills the next uplink frame from queued AI speech, or silence when there's none. */
     private fun fillOutput(frame: ByteArray) {
         frame.fill(0)
+        if (flushRequested) { // stopSpeaking() ran: forget the half-played chunk's position (audio thread only).
+            flushRequested = false
+            speechPosition = 0
+            speech = null
+        }
         var filled = 0
         while (filled < frameBytes) {
             val current = speech ?: speechQueue.poll()?.also { speech = it } ?: break
@@ -461,6 +472,13 @@ private class CallTap(
                 speech = speechQueue.poll()
             }
         }
+    }
+
+    /** Empties the queue and drops the playing chunk, so [isSpeaking] is false at once. */
+    fun stopSpeaking() {
+        speechQueue.clear()
+        speech = null
+        flushRequested = true
     }
 
     fun play(pcm16k: ByteArray) {
