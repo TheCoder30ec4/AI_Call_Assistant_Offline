@@ -26,14 +26,18 @@ val localProperties = Properties().apply {
     if (file.exists()) file.inputStream().use(::load)
 }
 
+// Public release builds pass -PpublicRelease, which ignores every key and server setting in local.properties,
+// so nothing from the build machine ends up in a shared APK.
+val publicRelease = project.hasProperty("publicRelease")
+fun local(name: String) = if (publicRelease) "" else localProperties.getProperty(name, "").trim()
+
 // The Groq key for Online mode comes from local.properties (never committed). Empty means offline-only.
-// Public release builds pass -PnoGroqKey so a key on the build machine never ends up in a shared APK.
-val groqKey = if (project.hasProperty("noGroqKey")) "" else localProperties.getProperty("GROQ_API_KEY", "").trim()
+val groqKey = local("GROQ_API_KEY")
 
 // The LiveKit voice server (server/CONTRACT.md section 7). Both blank means the bridge is never created and
-// calls behave exactly as in v1.1.0. Public release builds must leave both blank.
-val voiceTokenUrl = localProperties.getProperty("VOICE_SERVER_TOKEN_URL", "").trim()
-val voiceSecret = localProperties.getProperty("VOICE_SERVER_SECRET", "").trim()
+// calls behave exactly as in v1.1.0.
+val voiceTokenUrl = local("VOICE_SERVER_TOKEN_URL")
+val voiceSecret = local("VOICE_SERVER_SECRET")
 require(voiceTokenUrl.none { it == '"' || it == '\\' } && voiceSecret.none { it == '"' || it == '\\' }) {
     "VOICE_SERVER_* in local.properties must not contain quotes or backslashes"
 }
@@ -47,8 +51,8 @@ android {
         applicationId = "app.offlinevoice.callprobe"
         minSdk = 34
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "2.0.0-preview"
         buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
         buildConfigField("String", "VOICE_SERVER_TOKEN_URL", "\"$voiceTokenUrl\"")
         buildConfigField("String", "VOICE_SERVER_SECRET", "\"$voiceSecret\"")

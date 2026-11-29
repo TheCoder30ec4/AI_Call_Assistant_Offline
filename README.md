@@ -11,7 +11,10 @@ to anything and nothing it hears or says leaves your phone. (The app declares th
 permission only for the optional Online mode, which needs a build with your own Groq key; see
 [Online mode](poc/ai-call-assistant/README.md#online-mode-optional).)
 
-> **Status: v1.1.0, personal-use software.** It is built and tested on a Pixel 8a running
+> **New in v2.0.0-preview:** an optional [voice server](#voice-server-preview) you run on your own Mac
+> or Linux box, for faster and more natural calls. The release APK still works fully offline without it.
+
+> **Status: v2.0.0-preview, personal-use software.** It is built and tested on a Pixel 8a running
 > Android 17. It depends on Shizuku and on hidden Android call-audio APIs, so it may not work on
 > other phones and could break with an Android update. It isn't on, and can't be on, the Play Store.
 
@@ -123,6 +126,66 @@ To stop, turn the switch off. Calls then ring normally.
 - **Hidden APIs.** Call-audio interception isn't a public app API. It works here through Shizuku's shell access, and an Android update could break it. If it fails, calls ring normally.
 - **Fresh installs aren't fully tested.** v1.0.0 and v1.1.0 were verified on the author's own phone, which was upgraded in place. The model-import step that runs on a fresh install (step 4) hasn't been tested end to end yet.
 
+## Voice server (preview)
+
+Instead of the on-device models, calls can be handled by a [LiveKit](https://livekit.io) voice agent running on
+your own computer:
+- **Speech recognition:** [Cactus Whistle](https://github.com/cactus-compute/cactus), on your computer.
+- **Replies:** [Groq](https://groq.com) GPT-OSS 20B in the cloud. You need a free Groq API key.
+- **Voice:** [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), on your computer.
+
+It handles interruptions and turn-taking well, and answers in about 1.5 s. The phone reaches your computer only
+through [Tailscale](https://tailscale.com), so nothing is exposed to the internet. The contract between phone and
+server is in [server/CONTRACT.md](server/CONTRACT.md).
+
+**What leaves your phone:** the caller's audio goes to your own computer, and the conversation text goes to Groq.
+Recordings and summaries stay on the phone. If the server isn't reachable when a call comes in, that call uses
+the on-device models as before.
+
+> Preview limits: the server address is built into the APK, so you need a source build; Settings support comes in
+> v2.0.0. The AI uses a short fixed opening and no per-call summary yet. The server must be running and awake for
+> calls to use it.
+
+### 1. Set up Tailscale
+Install [Tailscale](https://tailscale.com/download) on the computer and on the phone. Sign in to the same account on both, and note the computer's Tailscale IP (`tailscale ip -4`, an address starting with `100.`).
+
+### 2. Run the server
+You need [Docker](https://docs.docker.com/get-docker/), [uv](https://docs.astral.sh/uv/) and a
+[Groq API key](https://console.groq.com/keys).
+
+```sh
+cd server
+cp .env.example .env            # then edit .env: set BIND_IP and LIVEKIT_PUBLIC_URL to your Tailscale IP,
+                                # your GROQ_API_KEY, and long random LIVEKIT_API_SECRET and APP_SECRET values
+                                # (for example: openssl rand -hex 32)
+uv run --with huggingface-hub hf download Supertone/supertonic-3 --local-dir ~/voice-models/supertonic-3
+                                # then set SUPERTONIC_MODEL_DIR in .env to that folder
+```
+
+- **Linux (x86 or ARM):** run `docker compose up -d`. That starts LiveKit, the agent and the token server. Speech recognition takes about 0.7 s per sentence on an 8-core x86 CPU.
+- **Mac (Apple Silicon, fastest):** recognition is about 15 times faster when the agent runs natively. Run only LiveKit in Docker:
+  ```sh
+  docker compose up -d livekit
+  set -a; . ./.env; set +a
+  LIVEKIT_URL=ws://$BIND_IP:7880 uv run python agent.py start &
+  uv run python token_server.py &
+  ```
+  Keep the Mac awake while you want calls answered this way. Neither process restarts by itself after a reboot.
+
+Check it from another tailnet device: `curl -X POST http://<tailscale-ip>:7890/token` should answer `401`.
+
+### 3. Build the app with your server
+Add these lines to `poc/ai-call-assistant/local.properties`:
+
+```properties
+VOICE_SERVER_TOKEN_URL=http://<tailscale-ip>:7890/token
+VOICE_SERVER_SECRET=<APP_SECRET from server/.env>
+```
+
+Then build and install it (see [Build from source](#build-from-source)), for example `./gradlew assembleRelease` followed by `adb install -r` with the APK. The address and secret are built into that APK, so never share it.
+
+Plain `http://` and `ws://` are only accepted for Tailscale addresses. To test without a phone call, run `uv run python bench.py --token-url http://<tailscale-ip>:7890/token --secret <APP_SECRET> some-speech.wav`, which plays a WAV file as a fake caller and prints the reply latency.
+
 ## Build from source
 
 ```sh
@@ -140,6 +203,7 @@ keyPassword=...
 ```
 
 Then run `./gradlew test lintRelease assembleRelease`. The APK is written to `build/outputs/apk/release/`.
+To build an APK to share, add `-PpublicRelease`. It ignores every key and server setting in `local.properties`.
 
 Requires JDK 17+ and the Android SDK (compileSdk 36). Debug builds also accept developer commands
 over adb (scripted self-test, speech-recognizer comparison); release builds ignore them.
@@ -152,6 +216,7 @@ poc/ai-call-assistant/       the Android app
   design/                    the screen designs the UI follows
   get_models.sh              downloads the models
   push_models.sh             copies them to the phone
+server/                      the optional LiveKit voice server (agent, token server, Docker setup, bench, tests)
 documentation/               design notes written while building it (architecture, feasibility, models, roadmap)
 ```
 

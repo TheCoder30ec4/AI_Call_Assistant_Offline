@@ -17,7 +17,9 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <!-- The LiveKit SDK adds these for camera and screen sharing, which this app never uses. -->
-    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <!-- Lint flags this removal as if it requested the camera; it doesn't. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove"
+        tools:ignore="PermissionImpliesUnsupportedChromeOsHardware" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
 
